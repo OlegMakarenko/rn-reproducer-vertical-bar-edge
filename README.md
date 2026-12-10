@@ -2,78 +2,82 @@
 
 ![Build](https://github.com/OlegMakarenko/rn-reproducer-vertical-bar-edge/workflows/Pre%20Merge%20Checks/badge.svg)
 
-This is your new React Native Reproducer project.
+Reproducer for a bug in React Native 0.89.0. On iPhone Duo, `useVerticalBarEdgeIOS()` returns `null` after the app goes to the background and comes back, while the vertical bar is still on the same edge.
 
-# Reproducer TODO list
+## The bug
 
-- [x] 1. Create a new reproducer project.
-- [ ] 2. Git clone your repository locally.
-- [ ] 3. Edit the project to reproduce the failure you're seeing.
-- [ ] 4. Push your changes, so that Github Actions can run the CI.
-- [ ] 5. Make sure the repository is public and share the link with the issue you reported.
+- After the app returns from the background, `useVerticalBarEdgeIOS()` returns `null`.
+- At the same moment, `StatusBar.getVerticalBarEdgeIOS()` returns the correct edge.
+- The last `verticalBarEdgeDidChange` event also carried the correct edge.
+- The hook keeps `null` until the edge changes again, for example when the device is rotated or unfolded.
 
-# How to use this Reproducer
+## Reproduces on
 
-This project has been created with `npx @react-native-community/cli init` and is a vanilla React Native app.
+| | |
+|---|---|
+| React Native | 0.89.0 |
+| Device | iPhone Duo simulator, iOS 27.2 (Xcode 27.2) |
+| Display | Inner display, landscape |
 
-> [!IMPORTANT]  
-> Make sure you have completed the [React Native - Environment Setup](https://reactnative.dev/docs/set-up-your-environment) so that you have a working environment locally.
+The app is the [reproducer template](https://github.com/react-native-community/reproducer-react-native) with no extra dependencies. The only changes are [`ReproducerApp/App.tsx`](ReproducerApp/App.tsx) and two lines in its test.
 
-## Step 1: Start the Metro Server
+## What the app shows
 
-First, you will need to start **Metro**, the JavaScript _bundler_ that ships _with_ React Native.
+| # | Value | Source |
+|---|---|---|
+| 1 | `useVerticalBarEdgeIOS()` | The hook |
+| 2 | `StatusBar.getVerticalBarEdgeIOS()` | A direct read, made when you press "Read now" |
+| 3 | Last `verticalBarEdgeDidChange` event | The `edge` carried by the last native event |
 
-To start Metro, run the following command from the _root_ of your React Native project:
+`none` on the screen means `null`.
 
-```bash
-# using npm
-npm start
+## How to run
 
-# OR using Yarn
-yarn start
+```sh
+cd ReproducerApp
+yarn install
+bundle install
+cd ios && bundle exec pod install && cd ..
+yarn start                              # Metro, in its own terminal
+yarn ios --simulator "iPhone Duo"
 ```
 
-## Step 2: Start your Application
+## Steps to reproduce
 
-Let Metro Bundler run in its _own_ terminal. Open a _new_ terminal from the _root_ of your React Native project. Run the following command to start your _Android_ or _iOS_ app:
+1. Run the app on the iPhone Duo simulator. Use the inner display in landscape. Value 1 shows `trailing`.
+2. Go to the Home screen, wait about 5 seconds, and open the app again.
+3. Press "Read now".
 
-### For Android
+## Result
 
-```bash
-# using npm
-npm run android
+| # | Value | Expected | Actual |
+|---|---|---|---|
+| 1 | `useVerticalBarEdgeIOS()` | `trailing` | `none` |
+| 2 | `StatusBar.getVerticalBarEdgeIOS()` | `trailing` | `trailing` |
+| 3 | Last `verticalBarEdgeDidChange` event | `trailing` | `trailing` |
 
-# OR using Yarn
-yarn android
-```
+![The app after it returns from the background: the hook shows none, the direct read and the last event show trailing](evidence/hook-none-after-background.png)
 
-### For iOS
+How often the bug showed, starting from a correct value. The runs were made by hand and with `xcrun simctl launch`.
 
-First, make sure you install dependencies with:
+| Path | Runs with the bug |
+|---|---|
+| Home screen, then back to the app | 5 of 5 |
+| Another app (Settings), then back to the app | 1 of 2 |
 
-```bash
-cd ios && bundle install && bundle exec pod install
-```
+Other observations:
 
-Then you can run the iOS app with:
+- The bug was not seen on the outer display. There the edge is `trailing` in every orientation.
+- Once the hook shows `none`, folding the device does not repair it: the outer display also shows `none`. Unfolding or rotating the device repairs it.
 
-```bash
-# using npm
-npm run ios
+## Cause
 
-# OR using Yarn
-yarn ios
-```
+From the 0.89.0 source:
 
-If everything is set up _correctly_, you should see your new app running in your _Android Emulator_ or _iOS Simulator_ shortly provided you have set up your emulator/simulator correctly.
+1. On each `verticalBarEdgeDidChange` event, the hook ignores the `edge` in the event and calls `StatusBar.getVerticalBarEdgeIOS()` again ([useVerticalBarEdgeIOS.js#L27-L32](https://github.com/react/react-native/blob/v0.89.0/packages/react-native/Libraries/Components/StatusBar/useVerticalBarEdgeIOS.js#L27-L32)).
+2. That call reads the traits of `RCTKeyWindow()` ([RCTStatusBarManager.mm#L226-L233](https://github.com/react/react-native/blob/v0.89.0/packages/react-native/React/CoreModules/RCTStatusBarManager.mm#L226-L233)).
+3. In an app with a scene delegate, `RCTKeyWindow()` returns `nil` while no scene is in the foreground ([RCTUtils.mm#L612-L679](https://github.com/react/react-native/blob/v0.89.0/packages/react-native/React/Base/RCTUtils.mm#L612-L679)). The read then reports no vertical bar.
 
-This is one way to run your app — you can also run it directly from within Android Studio and Xcode respectively.
+So when an event is handled while the app has no foreground scene, the hook caches `null`, although the event carried the correct edge. Nothing corrects the value when the app returns, because the edge does not change again.
 
-## Step 3: Modifying your App
-
-Now that you have successfully run the app, let's modify it.
-
-1. Open `App.tsx` in your text editor of choice and edit some lines.
-2. For **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Developer Menu** (<kbd>Ctrl</kbd> + <kbd>M</kbd> (on Window and Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (on macOS)) to see your changes!
-
-   For **iOS**: Hit <kbd>Cmd ⌘</kbd> + <kbd>R</kbd> in your iOS Simulator to reload the app and see your changes!
+Value 3 on the screen is what the hook would show if it kept the `edge` from the event.
